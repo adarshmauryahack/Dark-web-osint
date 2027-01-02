@@ -1,8 +1,8 @@
-import json
 import os
+import sqlite3
 import threading
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 import requests
 from flask import Flask, jsonify, render_template_string, request, session
@@ -10,11 +10,14 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-this-secret-key")
+app.permanent_session_lifetime = timedelta(days=30)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 API_KEY = os.environ.get("BRONX_API_KEY", "Happy-new-year")
 PRABHANJAN_API_KEY = os.environ.get("PRABHANJAN_API_KEY", "Prabhanjan-Exploits")
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "change-this-admin-key")
-WALLET_FILE = os.environ.get("WALLET_DB_PATH", "wallet_data.json")
+DB_PATH = os.environ.get("SQLITE_DB_PATH", "osint_app.db")
 LOOKUP_COST = 1.0
 DB_LOCK = threading.Lock()
 
@@ -131,22 +134,46 @@ API_ENDPOINTS = {
 }
 
 
-def load_db():
-    if not os.path.exists(WALLET_FILE):
-        return {"users": {}, "requests": []}
-    with open(WALLET_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    data.setdefault("users", {})
-    data.setdefault("requests", [])
-    return data
-
-
-def save_db(data):
-    parent = os.path.dirname(os.path.abspath(WALLET_FILE))
+def get_conn():
+    parent = os.path.dirname(os.path.abspath(DB_PATH))
     if parent:
         os.makedirs(parent, exist_ok=True)
-    with open(WALLET_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db():
+    with DB_LOCK:
+        conn = get_conn()
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    password_hash TEXT NOT NULL,
+                    balance REAL NOT NULL DEFAULT 0.0
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS topup_requests (
+                    id TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL,
+                    amount REAL NOT NULL,
+                    utr TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+
+init_db()
 
 
 def get_current_username():
@@ -182,7 +209,6 @@ HTML_TEMPLATE = r"""
         .qr-wrap { text-align: center; margin: 14px 0; }
         .qr-wrap img { max-width: 260px; width: 100%; border-radius: 12px; border: 2px solid #30363d; }
         .muted { color: #8b949e; font-size: 14px; }
-        .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(0,255,136,0.12); color: #00ff88; font-size: 13px; font-weight: bold; margin-bottom: 10px; }
         .msg { margin-top: 10px; color: #00ff88; white-space: pre-wrap; }
         .err { color: #f85149; }
         pre { background: #0d1117; padding: 14px; border-radius: 10px; overflow: auto; border: 1px solid #30363d; }
@@ -196,25 +222,24 @@ HTML_TEMPLATE = r"""
     <div class="banner">⚡ HACKER ADARSH MAURYA — DARK WEB OSINT + WALLET ⚡</div>
 
     <div class="box" id="authBox">
-        <h3>1. User Login / Register</h3>
-        <div class="row">
-            <input id="authUsername" placeholder="Username (e.g. adarsh_user)">
-            <input id="authPassword" type="password" placeholder="Password (min 4 chars)">
-        </div>
-        <div class="row">
-            <button onclick="authAction('login')">Login</button>
-            <button class="secondary" onclick="authAction('register')">Register</button>
-        </div>
+        <h3>1. Login / Register</h3>
+        <form onsubmit="event.preventDefault(); authAction('login');">
+            <div class="row">
+                <input id="authUsername" name="username" autocomplete="username" placeholder="Username">
+                <input id="authPassword" name="password" type="password" autocomplete="current-password" placeholder="Password (min 4 chars)">
+            </div>
+            <div class="row">
+                <button type="submit">Login</button>
+                <button type="button" class="secondary" onclick="authAction('register')">Register New Account</button>
+            </div>
+        </form>
         <div id="authMsg" class="msg"></div>
     </div>
 
     <div id="appArea" class="hidden">
         <div class="box">
             <div class="row" style="justify-content: space-between; align-items: center;">
-                <div>
-                    <div class="badge">Per Search Charge: ₹1.00</div>
-                    <div id="sessionInfo">Logged in: - | Balance: ₹0.00</div>
-                </div>
+                <div id="sessionInfo">Logged in: - | Balance: ₹0.00</div>
                 <div class="row" style="margin-bottom: 0;">
                     <button class="secondary" onclick="loadWallet()">Refresh Balance</button>
                     <button class="secondary" onclick="logout()">Logout</button>
@@ -226,7 +251,7 @@ HTML_TEMPLATE = r"""
             <h3>2. Add Money via PhonePe QR (ADARSH MOURYA)</h3>
             <div class="qr-wrap">
                 <img src="/static/phonepe_qr.png" alt="PhonePe QR - ADARSH MOURYA">
-                <div class="muted">Pay karne ke baad UTR / Transaction ID submit karein. Admin approve karte hi wallet mein balance add ho jayega.</div>
+                <div class="muted">Pay karne ke baad UTR submit karein. Admin approve karte hi wallet mein balance add hoga.</div>
             </div>
             <div class="row">
                 <input id="payAmount" type="number" min="1" step="0.01" placeholder="Amount (₹)">
@@ -267,7 +292,7 @@ HTML_TEMPLATE = r"""
     </div>
 
     <div class="box">
-        <h3>4. Admin Panel (Approve / Reject Wallet Top-Up)</h3>
+        <h3>4. Admin Panel</h3>
         <div class="row">
             <input id="adminKey" type="password" placeholder="Admin Key">
             <button onclick="loadPending()">Load Pending</button>
@@ -381,9 +406,7 @@ async function doLookup() {
 
 async function loadPending() {
     const adminKey = document.getElementById("adminKey").value;
-    const res = await fetch("/api/admin/topups", {
-        headers: { "X-Admin-Key": adminKey }
-    });
+    const res = await fetch("/api/admin/topups", { headers: { "X-Admin-Key": adminKey } });
     const data = await res.json();
     if (!res.ok) {
         document.getElementById("adminTableWrap").textContent = data.error || "Unauthorized";
@@ -391,32 +414,20 @@ async function loadPending() {
     }
     const rows = data.requests.map(r => `
         <tr>
-            <td>${r.id}</td>
-            <td>${r.user_id}</td>
-            <td>₹${r.amount}</td>
-            <td>${r.utr}</td>
-            <td>${r.status}</td>
-            <td>
-                ${r.status === "pending" ? `
-                    <button onclick="decideTopup('${r.id}', 'approve')">Approve</button>
-                    <button onclick="decideTopup('${r.id}', 'reject')">Reject</button>
-                ` : "-"}
-            </td>
+            <td>${r.id}</td><td>${r.user_id}</td><td>₹${r.amount}</td><td>${r.utr}</td><td>${r.status}</td>
+            <td>${r.status === "pending" ? `
+                <button onclick="decideTopup('${r.id}', 'approve')">Approve</button>
+                <button onclick="decideTopup('${r.id}', 'reject')">Reject</button>` : "-"}</td>
         </tr>
     `).join("");
     document.getElementById("adminTableWrap").innerHTML = `
-        <table>
-            <tr><th>ID</th><th>User</th><th>Amount</th><th>UTR</th><th>Status</th><th>Action</th></tr>
-            ${rows || "<tr><td colspan='6'>No requests</td></tr>"}
-        </table>
-    `;
+        <table><tr><th>ID</th><th>User</th><th>Amount</th><th>UTR</th><th>Status</th><th>Action</th></tr>${rows || "<tr><td colspan='6'>No requests</td></tr>"}</table>`;
 }
 
 async function decideTopup(reqId, action) {
     const adminKey = document.getElementById("adminKey").value;
     const res = await fetch(`/api/admin/topups/${reqId}/${action}`, {
-        method: "POST",
-        headers: { "X-Admin-Key": adminKey }
+        method: "POST", headers: { "X-Admin-Key": adminKey }
     });
     const data = await res.json();
     alert(data.message || data.error);
@@ -424,6 +435,7 @@ async function decideTopup(reqId, action) {
     loadWallet();
 }
 
+updatePlaceholder();
 checkSession();
 </script>
 </body>
@@ -445,15 +457,20 @@ def register():
         return jsonify({"error": "Username kam se kam 3 chars aur password 4 chars ka ho."}), 400
 
     with DB_LOCK:
-        db = load_db()
-        if username in db["users"]:
-            return jsonify({"error": "Ye username pehle se registered hai."}), 409
-        db["users"][username] = {
-            "password_hash": generate_password_hash(password),
-            "balance": 0.0,
-        }
-        save_db(db)
+        conn = get_conn()
+        try:
+            exists = conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone()
+            if exists:
+                return jsonify({"error": "Ye username pehle se registered hai. Login karein."}), 409
+            conn.execute(
+                "INSERT INTO users (username, password_hash, balance) VALUES (?, ?, 0.0)",
+                (username, generate_password_hash(password)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
 
+    session.permanent = True
     session["username"] = username
     return jsonify({"message": f"Account ban gaya: {username}"})
 
@@ -465,11 +482,16 @@ def login():
     password = str(payload.get("password", ""))
 
     with DB_LOCK:
-        db = load_db()
-        user = db["users"].get(username)
-        if not user or not user.get("password_hash") or not check_password_hash(user["password_hash"], password):
-            return jsonify({"error": "Invalid username ya password."}), 401
+        conn = get_conn()
+        try:
+            row = conn.execute("SELECT password_hash FROM users WHERE username = ?", (username,)).fetchone()
+        finally:
+            conn.close()
 
+    if not row or not check_password_hash(row["password_hash"], password):
+        return jsonify({"error": "Invalid username ya password."}), 401
+
+    session.permanent = True
     session["username"] = username
     return jsonify({"message": f"Login successful: {username}"})
 
@@ -486,12 +508,15 @@ def me():
     if not username:
         return jsonify({"logged_in": False})
     with DB_LOCK:
-        db = load_db()
-        user = db["users"].get(username)
-    if not user:
+        conn = get_conn()
+        try:
+            row = conn.execute("SELECT balance FROM users WHERE username = ?", (username,)).fetchone()
+        finally:
+            conn.close()
+    if not row:
         session.pop("username", None)
         return jsonify({"logged_in": False})
-    return jsonify({"logged_in": True, "username": username, "balance": user.get("balance", 0.0)})
+    return jsonify({"logged_in": True, "username": username, "balance": float(row["balance"])})
 
 
 @app.route("/api/wallet")
@@ -499,9 +524,13 @@ def me():
 def wallet():
     username = get_current_username()
     with DB_LOCK:
-        db = load_db()
-        user = db["users"].get(username, {"balance": 0.0})
-    return jsonify({"username": username, "balance": user.get("balance", 0.0), "lookup_cost": LOOKUP_COST})
+        conn = get_conn()
+        try:
+            row = conn.execute("SELECT balance FROM users WHERE username = ?", (username,)).fetchone()
+        finally:
+            conn.close()
+    bal = float(row["balance"]) if row else 0.0
+    return jsonify({"username": username, "balance": bal, "lookup_cost": LOOKUP_COST})
 
 
 @app.route("/api/wallet/topup-request", methods=["POST"])
@@ -514,26 +543,24 @@ def topup_request():
         amount = float(payload.get("amount", 0))
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid amount"}), 400
-
     if len(utr) < 6 or amount <= 0:
         return jsonify({"error": "Valid amount (>0) aur UTR daalein."}), 400
 
+    req_id = str(uuid.uuid4())[:8]
     with DB_LOCK:
-        db = load_db()
-        if any(r["utr"].lower() == utr.lower() for r in db["requests"]):
-            return jsonify({"error": "Ye UTR pehle hi submit ho chuka hai."}), 409
-
-        req_obj = {
-            "id": str(uuid.uuid4())[:8],
-            "user_id": username,
-            "amount": round(amount, 2),
-            "utr": utr,
-            "status": "pending",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }
-        db["requests"].append(req_obj)
-        save_db(db)
-    return jsonify({"message": f"Request #{req_obj['id']} pending mein hai. Admin approve karte hi ₹{req_obj['amount']} aapke wallet mein add honge."})
+        conn = get_conn()
+        try:
+            dup = conn.execute("SELECT 1 FROM topup_requests WHERE LOWER(utr) = LOWER(?)", (utr,)).fetchone()
+            if dup:
+                return jsonify({"error": "Ye UTR pehle hi submit ho chuka hai."}), 409
+            conn.execute(
+                "INSERT INTO topup_requests (id, user_id, amount, utr, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+                (req_id, username, round(amount, 2), utr, datetime.now(timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return jsonify({"message": f"Request #{req_id} pending mein hai."})
 
 
 @app.route("/api/admin/topups")
@@ -541,8 +568,12 @@ def admin_topups():
     if request.headers.get("X-Admin-Key") != ADMIN_KEY:
         return jsonify({"error": "Unauthorized"}), 401
     with DB_LOCK:
-        db = load_db()
-    return jsonify({"requests": list(reversed(db["requests"]))})
+        conn = get_conn()
+        try:
+            rows = conn.execute("SELECT * FROM topup_requests ORDER BY rowid DESC").fetchall()
+        finally:
+            conn.close()
+    return jsonify({"requests": [dict(r) for r in rows]})
 
 
 @app.route("/api/admin/topups/<req_id>/<action>", methods=["POST"])
@@ -553,20 +584,25 @@ def decide_topup(req_id, action):
         return jsonify({"error": "Invalid action"}), 400
 
     with DB_LOCK:
-        db = load_db()
-        for r in db["requests"]:
-            if r["id"] == req_id:
-                if r["status"] != "pending":
-                    return jsonify({"error": "Already processed"}), 400
-                if action == "approve":
-                    user = db["users"].setdefault(r["user_id"], {"balance": 0.0})
-                    user["balance"] = round(float(user.get("balance", 0.0)) + float(r["amount"]), 2)
-                    r["status"] = "approved"
-                else:
-                    r["status"] = "rejected"
-                save_db(db)
-                return jsonify({"message": f"Request {req_id} {r['status']} ho gayi."})
-    return jsonify({"error": "Request not found"}), 404
+        conn = get_conn()
+        try:
+            row = conn.execute("SELECT * FROM topup_requests WHERE id = ?", (req_id,)).fetchone()
+            if not row:
+                return jsonify({"error": "Request not found"}), 404
+            if row["status"] != "pending":
+                return jsonify({"error": "Already processed"}), 400
+            if action == "approve":
+                conn.execute(
+                    "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE username = ?",
+                    (float(row["amount"]), row["user_id"]),
+                )
+                conn.execute("UPDATE topup_requests SET status = 'approved' WHERE id = ?", (req_id,))
+            else:
+                conn.execute("UPDATE topup_requests SET status = 'rejected' WHERE id = ?", (req_id,))
+            conn.commit()
+        finally:
+            conn.close()
+    return jsonify({"message": f"Request {req_id} {action}d."})
 
 
 @app.route("/api/lookup", methods=["POST"])
@@ -581,19 +617,19 @@ def lookup():
         return jsonify({"error": "Invalid lookup request."}), 400
 
     with DB_LOCK:
-        db = load_db()
-        user = db["users"].get(username)
-        if not user or float(user.get("balance", 0.0)) < LOOKUP_COST:
-            return jsonify({
-                "error": f"Insufficient balance! Har search ke liye ₹{LOOKUP_COST:.2f} zaroori hai.",
-                "balance": user.get("balance", 0.0) if user else 0.0,
-            }), 402
-        user["balance"] = round(float(user["balance"]) - LOOKUP_COST, 2)
-        remaining_balance = user["balance"]
-        save_db(db)
+        conn = get_conn()
+        try:
+            row = conn.execute("SELECT balance FROM users WHERE username = ?", (username,)).fetchone()
+            bal = float(row["balance"]) if row else 0.0
+            if bal < LOOKUP_COST:
+                return jsonify({"error": "Insufficient balance!", "balance": bal}), 402
+            remaining = round(bal - LOOKUP_COST, 2)
+            conn.execute("UPDATE users SET balance = ? WHERE username = ?", (remaining, username))
+            conn.commit()
+        finally:
+            conn.close()
 
-    api_key_to_use = endpoint.get("key_override", API_KEY)
-    params = {"key": api_key_to_use, endpoint["param"]: query}
+    params = {"key": endpoint.get("key_override", API_KEY), endpoint["param"]: query}
     try:
         resp = requests.get(
             endpoint["url"],
@@ -607,21 +643,30 @@ def lookup():
             data = {"raw_response": resp.text}
         if resp.status_code != 200:
             with DB_LOCK:
-                db = load_db()
-                user = db["users"].setdefault(username, {"balance": 0.0})
-                user["balance"] = round(float(user.get("balance", 0.0)) + LOOKUP_COST, 2)
-                save_db(db)
+                conn = get_conn()
+                try:
+                    conn.execute(
+                        "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE username = ?",
+                        (LOOKUP_COST, username),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
             return jsonify({"error": f"API Error {resp.status_code}", "details": data, "refunded": LOOKUP_COST}), 502
-
         if isinstance(data, dict):
-            data["_wallet"] = {"charged": LOOKUP_COST, "remaining_balance": remaining_balance}
+            data["_wallet"] = {"charged": LOOKUP_COST, "remaining_balance": remaining}
         return jsonify(data)
     except Exception as exc:
         with DB_LOCK:
-            db = load_db()
-            user = db["users"].setdefault(username, {"balance": 0.0})
-            user["balance"] = round(float(user.get("balance", 0.0)) + LOOKUP_COST, 2)
-            save_db(db)
+            conn = get_conn()
+            try:
+                conn.execute(
+                    "UPDATE users SET balance = ROUND(balance + ?, 2) WHERE username = ?",
+                    (LOOKUP_COST, username),
+                )
+                conn.commit()
+            finally:
+                conn.close()
         return jsonify({"error": f"Request failed: {exc}", "refunded": LOOKUP_COST}), 500
 
 
