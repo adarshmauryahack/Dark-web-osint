@@ -11,30 +11,123 @@ from werkzeug.security import check_password_hash, generate_password_hash
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-this-secret-key")
 
-API_KEY = "Happy-new-year"
+API_KEY = os.environ.get("BRONX_API_KEY", "Happy-new-year")
+PRABHANJAN_API_KEY = os.environ.get("PRABHANJAN_API_KEY", "Prabhanjan-Exploits")
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "change-this-admin-key")
 WALLET_FILE = os.environ.get("WALLET_DB_PATH", "wallet_data.json")
 LOOKUP_COST = 1.0
 DB_LOCK = threading.Lock()
 
 API_ENDPOINTS = {
-    "num_in": {"label": "Number Info", "url": "https://bronx-ultra-king.duckdns.org/api/custom/nun-in", "param": "num"},
-    "aadhar_info": {"label": "Aadhar Info", "url": "https://bronx-ultra-king.duckdns.org/api/custom/icmr", "param": "num"},
-    "aadhar_family": {"label": "Aadhar Family Info", "url": "https://bronx-ultra-king.duckdns.org/api/custom/aadhar-family", "param": "num"},
-    "num_to_aadhar": {"label": "Number to Aadhar", "url": "https://bronx-ultra-king.duckdns.org/api/custom/num-adhar", "param": "num"},
-    "num_to_aadhar_v2": {"label": "Number to Aadhar + Alt", "url": "https://bronx-ultra-king.duckdns.org/api/custom/num-adharv2", "param": "num"},
-    "num_deep": {"label": "Number Info Deep", "url": "https://bronx-ultra-king.duckdns.org/api/custom/jio-vi-airtel", "param": "num"},
-    "num_hitek": {"label": "Number Info Advance Hitek", "url": "https://bronx-ultra-king.duckdns.org/api/custom/num-hitek", "param": "num"},
-    "tg_user": {"label": "Telegram Username to Number", "url": "https://bronx-ultra-king.duckdns.org/api/custom/tg-user", "param": "num"},
-    "tg_id": {"label": "Telegram User ID to Number", "url": "https://bronx-ultra-king.duckdns.org/api/custom/tg", "param": "num"},
-    "upi_info": {"label": "UPI Info", "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/upi", "param": "upi"},
-    "num_to_upi": {"label": "Number to UPI", "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/numtoupi", "param": "num"},
-    "ifsc_info": {"label": "IFSC Info", "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/ifsc", "param": "ifsc"},
-    "pincode_info": {"label": "Pincode Info", "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/pincode", "param": "pin"},
-    "gst_to_pan": {"label": "GST to PAN", "url": "https://bronx-ultra-king.duckdns.org/api/custom/gst-pan", "param": "num"},
-    "pan_to_gst": {"label": "PAN to GST", "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/pan", "param": "pan"},
-    "pan_photo": {"label": "PAN to Photo + Details", "url": "https://bronx-ultra-king.duckdns.org/api/custom/pan-photo2", "param": "num"},
-    "voter_info": {"label": "Voter Info Advance", "url": "https://bronx-ultra-king.duckdns.org/api/custom/voter", "param": "num"},
+    "num_prabhanjan": {
+        "label": "Number Info (Prabhanjan)",
+        "url": "https://prabhanjan-lifetime.vercel.app/api/number",
+        "param": "number",
+        "key_override": PRABHANJAN_API_KEY,
+        "placeholder": "Enter phone number (e.g. 7393930120)",
+    },
+    "num_in": {
+        "label": "Number Info",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/nun-in",
+        "param": "num",
+        "placeholder": "Enter phone number (e.g. 9876543210)",
+    },
+    "aadhar_info": {
+        "label": "Aadhar Info",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/icmr",
+        "param": "num",
+        "placeholder": "Enter 12-digit Aadhar number",
+    },
+    "aadhar_family": {
+        "label": "Aadhar Family Info",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/aadhar-family",
+        "param": "num",
+        "placeholder": "Enter Aadhar number for family info",
+    },
+    "num_to_aadhar": {
+        "label": "Number to Aadhar",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/num-adhar",
+        "param": "num",
+        "placeholder": "Enter phone number (e.g. 9999999891)",
+    },
+    "num_to_aadhar_v2": {
+        "label": "Number to Aadhar + Alt",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/num-adharv2",
+        "param": "num",
+        "placeholder": "Enter phone number (e.g. 9999999891)",
+    },
+    "num_deep": {
+        "label": "Number Info Deep",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/jio-vi-airtel",
+        "param": "num",
+        "placeholder": "Enter phone number (e.g. 9876543210)",
+    },
+    "num_hitek": {
+        "label": "Number Info Advance Hitek",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/num-hitek",
+        "param": "num",
+        "placeholder": "Enter phone number (e.g. 9876543210)",
+    },
+    "tg_user": {
+        "label": "Telegram Username to Number",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/tg-user",
+        "param": "num",
+        "placeholder": "Enter Telegram username (e.g. @JAUUOWNER)",
+    },
+    "tg_id": {
+        "label": "Telegram User ID to Number",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/tg",
+        "param": "num",
+        "placeholder": "Enter Telegram User ID (e.g. 123456789)",
+    },
+    "upi_info": {
+        "label": "UPI Info",
+        "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/upi",
+        "param": "upi",
+        "placeholder": "Enter UPI ID (e.g. example@ybl)",
+    },
+    "num_to_upi": {
+        "label": "Number to UPI",
+        "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/numtoupi",
+        "param": "num",
+        "placeholder": "Enter phone number (e.g. 8945996482)",
+    },
+    "ifsc_info": {
+        "label": "IFSC Info",
+        "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/ifsc",
+        "param": "ifsc",
+        "placeholder": "Enter IFSC code (e.g. SBIN0001234)",
+    },
+    "pincode_info": {
+        "label": "Pincode Info",
+        "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/pincode",
+        "param": "pin",
+        "placeholder": "Enter Pincode (e.g. 110001)",
+    },
+    "gst_to_pan": {
+        "label": "GST to PAN",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/gst-pan",
+        "param": "num",
+        "placeholder": "Enter GSTIN (e.g. 24ANXPV7978A1Z5)",
+    },
+    "pan_to_gst": {
+        "label": "PAN to GST",
+        "url": "https://bronx-ultra-king.duckdns.org/api/key-bronx/pan",
+        "param": "pan",
+        "placeholder": "Enter PAN (e.g. AXDPR2606K)",
+    },
+    "pan_photo": {
+        "label": "PAN to Photo + Details",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/pan-photo2",
+        "param": "num",
+        "placeholder": "Enter PAN (e.g. BNZPM2501F)",
+    },
+    "voter_info": {
+        "label": "Voter Info Advance",
+        "url": "https://bronx-ultra-king.duckdns.org/api/custom/voter",
+        "param": "num",
+        "placeholder": "Enter Voter ID (e.g. ZNO1150077)",
+    },
 }
 
 
@@ -63,8 +156,7 @@ def get_current_username():
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        username = get_current_username()
-        if not username:
+        if not get_current_username():
             return jsonify({"error": "Pehle login karein."}), 401
         return fn(*args, **kwargs)
     return wrapper
@@ -76,7 +168,7 @@ HTML_TEMPLATE = r"""
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dark Web OSINT Tool + Login</title>
+    <title>Dark Web OSINT Tool + Wallet</title>
     <style>
         body { font-family: Arial, sans-serif; background: #0a0e17; color: #e6edf3; margin: 0; padding: 20px; }
         .wrap { max-width: 820px; margin: 0 auto; }
@@ -147,7 +239,8 @@ HTML_TEMPLATE = r"""
         <div class="box">
             <h3>3. OSINT Lookup (₹1 / Search)</h3>
             <div class="row">
-                <select id="lookupType">
+                <select id="lookupType" onchange="updatePlaceholder()">
+                    <option value="num_prabhanjan">Number Info (Prabhanjan)</option>
                     <option value="num_in">Number Info</option>
                     <option value="aadhar_info">Aadhar Info</option>
                     <option value="aadhar_family">Aadhar Family Info</option>
@@ -166,7 +259,7 @@ HTML_TEMPLATE = r"""
                     <option value="pan_photo">PAN to Photo + Details</option>
                     <option value="voter_info">Voter Info Advance</option>
                 </select>
-                <input id="queryInput" placeholder="Enter value">
+                <input id="queryInput" placeholder="Enter phone number (e.g. 7393930120)">
                 <button onclick="doLookup()">Search (₹1)</button>
             </div>
             <pre id="lookupResult">Result yahan aayega...</pre>
@@ -184,6 +277,32 @@ HTML_TEMPLATE = r"""
 </div>
 
 <script>
+const PLACEHOLDERS = {
+    num_prabhanjan: "Enter phone number (e.g. 7393930120)",
+    num_in: "Enter phone number (e.g. 9876543210)",
+    aadhar_info: "Enter 12-digit Aadhar number",
+    aadhar_family: "Enter Aadhar number for family info",
+    num_to_aadhar: "Enter phone number (e.g. 9999999891)",
+    num_to_aadhar_v2: "Enter phone number (e.g. 9999999891)",
+    num_deep: "Enter phone number (e.g. 9876543210)",
+    num_hitek: "Enter phone number (e.g. 9876543210)",
+    tg_user: "Enter Telegram username (e.g. @JAUUOWNER)",
+    tg_id: "Enter Telegram User ID (e.g. 123456789)",
+    upi_info: "Enter UPI ID (e.g. example@ybl)",
+    num_to_upi: "Enter phone number (e.g. 8945996482)",
+    ifsc_info: "Enter IFSC code (e.g. SBIN0001234)",
+    pincode_info: "Enter Pincode (e.g. 110001)",
+    gst_to_pan: "Enter GSTIN (e.g. 24ANXPV7978A1Z5)",
+    pan_to_gst: "Enter PAN (e.g. AXDPR2606K)",
+    pan_photo: "Enter PAN (e.g. BNZPM2501F)",
+    voter_info: "Enter Voter ID (e.g. ZNO1150077)"
+};
+
+function updatePlaceholder() {
+    const t = document.getElementById("lookupType").value;
+    document.getElementById("queryInput").placeholder = PLACEHOLDERS[t] || "Enter value";
+}
+
 async function authAction(mode) {
     const username = document.getElementById("authUsername").value.trim();
     const password = document.getElementById("authPassword").value;
@@ -455,7 +574,7 @@ def decide_topup(req_id, action):
 def lookup():
     username = get_current_username()
     payload = request.get_json(silent=True) or {}
-    lookup_type = payload.get("type", "num_in")
+    lookup_type = payload.get("type", "num_prabhanjan")
     query = str(payload.get("query", "")).strip()
     endpoint = API_ENDPOINTS.get(lookup_type)
     if not endpoint or not query:
@@ -473,9 +592,15 @@ def lookup():
         remaining_balance = user["balance"]
         save_db(db)
 
-    params = {"key": API_KEY, endpoint["param"]: query}
+    api_key_to_use = endpoint.get("key_override", API_KEY)
+    params = {"key": api_key_to_use, endpoint["param"]: query}
     try:
-        resp = requests.get(endpoint["url"], params=params, timeout=20)
+        resp = requests.get(
+            endpoint["url"],
+            params=params,
+            headers={"User-Agent": "Mozilla/5.0 DarkWebOSINT/1.0"},
+            timeout=20,
+        )
         try:
             data = resp.json()
         except ValueError:
