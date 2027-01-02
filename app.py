@@ -3,10 +3,13 @@ import os
 import threading
 import uuid
 from datetime import datetime, timezone
+from functools import wraps
 import requests
-from flask import Flask, jsonify, render_template_string, request
+from flask import Flask, jsonify, render_template_string, request, session
+from werkzeug.security import check_password_hash, generate_password_hash
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY", "change-this-secret-key")
 
 API_KEY = "Happy-new-year"
 ADMIN_KEY = os.environ.get("ADMIN_KEY", "change-this-admin-key")
@@ -39,7 +42,10 @@ def load_db():
     if not os.path.exists(WALLET_FILE):
         return {"users": {}, "requests": []}
     with open(WALLET_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    data.setdefault("users", {})
+    data.setdefault("requests", [])
+    return data
 
 
 def save_db(data):
@@ -50,11 +56,18 @@ def save_db(data):
         json.dump(data, f, indent=2)
 
 
-def get_or_create_user(db, user_id):
-    user_id = str(user_id).strip()
-    if user_id not in db["users"]:
-        db["users"][user_id] = {"balance": 0.0}
-    return db["users"][user_id]
+def get_current_username():
+    return session.get("username")
+
+
+def login_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        username = get_current_username()
+        if not username:
+            return jsonify({"error": "Pehle login karein."}), 401
+        return fn(*args, **kwargs)
+    return wrapper
 
 
 HTML_TEMPLATE = r"""
@@ -63,7 +76,7 @@ HTML_TEMPLATE = r"""
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dark Web OSINT Tool + Wallet</title>
+    <title>Dark Web OSINT Tool + Login</title>
     <style>
         body { font-family: Arial, sans-serif; background: #0a0e17; color: #e6edf3; margin: 0; padding: 20px; }
         .wrap { max-width: 820px; margin: 0 auto; }
@@ -73,70 +86,91 @@ HTML_TEMPLATE = r"""
         input, select, button { padding: 12px 14px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; color: #e6edf3; font-size: 15px; }
         input, select { flex: 1; min-width: 180px; }
         button { background: #00ff88; color: #0a0e17; font-weight: bold; cursor: pointer; border: none; }
+        button.secondary { background: #21262d; color: #e6edf3; border: 1px solid #30363d; }
         .qr-wrap { text-align: center; margin: 14px 0; }
         .qr-wrap img { max-width: 260px; width: 100%; border-radius: 12px; border: 2px solid #30363d; }
         .muted { color: #8b949e; font-size: 14px; }
         .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: rgba(0,255,136,0.12); color: #00ff88; font-size: 13px; font-weight: bold; margin-bottom: 10px; }
         .msg { margin-top: 10px; color: #00ff88; white-space: pre-wrap; }
+        .err { color: #f85149; }
         pre { background: #0d1117; padding: 14px; border-radius: 10px; overflow: auto; border: 1px solid #30363d; }
         table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         th, td { border: 1px solid #30363d; padding: 8px; text-align: left; font-size: 13px; }
+        .hidden { display: none; }
     </style>
 </head>
 <body>
 <div class="wrap">
     <div class="banner">⚡ HACKER ADARSH MAURYA — DARK WEB OSINT + WALLET ⚡</div>
 
-    <div class="box">
-        <h3>1. User Wallet</h3>
-        <div class="badge">Per Search Charge: ₹1.00</div>
+    <div class="box" id="authBox">
+        <h3>1. User Login / Register</h3>
         <div class="row">
-            <input id="userId" placeholder="User ID / Phone (e.g. user_101)" value="user_101">
-            <button onclick="loadWallet()">Check Balance</button>
+            <input id="authUsername" placeholder="Username (e.g. adarsh_user)">
+            <input id="authPassword" type="password" placeholder="Password (min 4 chars)">
         </div>
-        <div id="walletBalance" class="muted">Balance: ₹0.00</div>
+        <div class="row">
+            <button onclick="authAction('login')">Login</button>
+            <button class="secondary" onclick="authAction('register')">Register</button>
+        </div>
+        <div id="authMsg" class="msg"></div>
     </div>
 
-    <div class="box">
-        <h3>2. Add Money via PhonePe QR (ADARSH MOURYA)</h3>
-        <div class="qr-wrap">
-            <img src="/static/phonepe_qr.png" alt="PhonePe QR - ADARSH MOURYA">
-            <div class="muted">Pay karne ke baad UTR / Transaction ID submit karein. Admin approve karte hi wallet mein balance add ho jayega.</div>
+    <div id="appArea" class="hidden">
+        <div class="box">
+            <div class="row" style="justify-content: space-between; align-items: center;">
+                <div>
+                    <div class="badge">Per Search Charge: ₹1.00</div>
+                    <div id="sessionInfo">Logged in: - | Balance: ₹0.00</div>
+                </div>
+                <div class="row" style="margin-bottom: 0;">
+                    <button class="secondary" onclick="loadWallet()">Refresh Balance</button>
+                    <button class="secondary" onclick="logout()">Logout</button>
+                </div>
+            </div>
         </div>
-        <div class="row">
-            <input id="payAmount" type="number" min="1" step="0.01" placeholder="Amount (₹)">
-            <input id="utrInput" placeholder="UTR / Ref Number">
-            <button onclick="submitTopup()">Submit Payment</button>
-        </div>
-        <div id="topupMsg" class="msg"></div>
-    </div>
 
-    <div class="box">
-        <h3>3. OSINT Lookup (₹1 / Search)</h3>
-        <div class="row">
-            <select id="lookupType">
-                <option value="num_in">Number Info</option>
-                <option value="aadhar_info">Aadhar Info</option>
-                <option value="aadhar_family">Aadhar Family Info</option>
-                <option value="num_to_aadhar">Number to Aadhar</option>
-                <option value="num_to_aadhar_v2">Number to Aadhar + Alt</option>
-                <option value="num_deep">Number Info Deep</option>
-                <option value="num_hitek">Number Info Advance Hitek</option>
-                <option value="tg_user">Telegram Username to Number</option>
-                <option value="tg_id">Telegram User ID to Number</option>
-                <option value="upi_info">UPI Info</option>
-                <option value="num_to_upi">Number to UPI</option>
-                <option value="ifsc_info">IFSC Info</option>
-                <option value="pincode_info">Pincode Info</option>
-                <option value="gst_to_pan">GST to PAN</option>
-                <option value="pan_to_gst">PAN to GST</option>
-                <option value="pan_photo">PAN to Photo + Details</option>
-                <option value="voter_info">Voter Info Advance</option>
-            </select>
-            <input id="queryInput" placeholder="Enter value">
-            <button onclick="doLookup()">Search (₹1)</button>
+        <div class="box">
+            <h3>2. Add Money via PhonePe QR (ADARSH MOURYA)</h3>
+            <div class="qr-wrap">
+                <img src="/static/phonepe_qr.png" alt="PhonePe QR - ADARSH MOURYA">
+                <div class="muted">Pay karne ke baad UTR / Transaction ID submit karein. Admin approve karte hi wallet mein balance add ho jayega.</div>
+            </div>
+            <div class="row">
+                <input id="payAmount" type="number" min="1" step="0.01" placeholder="Amount (₹)">
+                <input id="utrInput" placeholder="UTR / Ref Number">
+                <button onclick="submitTopup()">Submit Payment</button>
+            </div>
+            <div id="topupMsg" class="msg"></div>
         </div>
-        <pre id="lookupResult">Result yahan aayega...</pre>
+
+        <div class="box">
+            <h3>3. OSINT Lookup (₹1 / Search)</h3>
+            <div class="row">
+                <select id="lookupType">
+                    <option value="num_in">Number Info</option>
+                    <option value="aadhar_info">Aadhar Info</option>
+                    <option value="aadhar_family">Aadhar Family Info</option>
+                    <option value="num_to_aadhar">Number to Aadhar</option>
+                    <option value="num_to_aadhar_v2">Number to Aadhar + Alt</option>
+                    <option value="num_deep">Number Info Deep</option>
+                    <option value="num_hitek">Number Info Advance Hitek</option>
+                    <option value="tg_user">Telegram Username to Number</option>
+                    <option value="tg_id">Telegram User ID to Number</option>
+                    <option value="upi_info">UPI Info</option>
+                    <option value="num_to_upi">Number to UPI</option>
+                    <option value="ifsc_info">IFSC Info</option>
+                    <option value="pincode_info">Pincode Info</option>
+                    <option value="gst_to_pan">GST to PAN</option>
+                    <option value="pan_to_gst">PAN to GST</option>
+                    <option value="pan_photo">PAN to Photo + Details</option>
+                    <option value="voter_info">Voter Info Advance</option>
+                </select>
+                <input id="queryInput" placeholder="Enter value">
+                <button onclick="doLookup()">Search (₹1)</button>
+            </div>
+            <pre id="lookupResult">Result yahan aayega...</pre>
+        </div>
     </div>
 
     <div class="box">
@@ -150,14 +184,53 @@ HTML_TEMPLATE = r"""
 </div>
 
 <script>
-function uid() {
-    return document.getElementById("userId").value.trim() || "user_101";
+async function authAction(mode) {
+    const username = document.getElementById("authUsername").value.trim();
+    const password = document.getElementById("authPassword").value;
+    const msgEl = document.getElementById("authMsg");
+    msgEl.className = "msg";
+    const res = await fetch(`/api/auth/${mode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+        msgEl.className = "msg err";
+        msgEl.textContent = data.error || "Auth failed";
+        return;
+    }
+    msgEl.textContent = data.message || "Success";
+    await checkSession();
+}
+
+async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    await checkSession();
+}
+
+async function checkSession() {
+    const res = await fetch("/api/auth/me");
+    const data = await res.json();
+    const authBox = document.getElementById("authBox");
+    const appArea = document.getElementById("appArea");
+    if (data.logged_in) {
+        authBox.classList.add("hidden");
+        appArea.classList.remove("hidden");
+        document.getElementById("sessionInfo").textContent =
+            `Logged in: ${data.username} | Balance: ₹${Number(data.balance).toFixed(2)}`;
+    } else {
+        authBox.classList.remove("hidden");
+        appArea.classList.add("hidden");
+    }
 }
 
 async function loadWallet() {
-    const res = await fetch(`/api/wallet?user_id=${encodeURIComponent(uid())}`);
+    const res = await fetch("/api/wallet");
+    if (!res.ok) return checkSession();
     const data = await res.json();
-    document.getElementById("walletBalance").textContent = `User: ${data.user_id} | Balance: ₹${Number(data.balance).toFixed(2)}`;
+    document.getElementById("sessionInfo").textContent =
+        `Logged in: ${data.username} | Balance: ₹${Number(data.balance).toFixed(2)}`;
 }
 
 async function submitTopup() {
@@ -166,10 +239,12 @@ async function submitTopup() {
     const res = await fetch("/api/wallet/topup-request", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: uid(), amount, utr })
+        body: JSON.stringify({ amount, utr })
     });
     const data = await res.json();
-    document.getElementById("topupMsg").textContent = data.message || data.error || "Done";
+    const el = document.getElementById("topupMsg");
+    el.className = res.ok ? "msg" : "msg err";
+    el.textContent = data.message || data.error || "Done";
 }
 
 async function doLookup() {
@@ -178,7 +253,7 @@ async function doLookup() {
     const res = await fetch("/api/lookup", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: uid(), type, query })
+        body: JSON.stringify({ type, query })
     });
     const data = await res.json();
     document.getElementById("lookupResult").textContent = JSON.stringify(data, null, 2);
@@ -230,7 +305,7 @@ async function decideTopup(reqId, action) {
     loadWallet();
 }
 
-loadWallet();
+checkSession();
 </script>
 </body>
 </html>
@@ -242,38 +317,96 @@ def index():
     return render_template_string(HTML_TEMPLATE)
 
 
-@app.route("/api/wallet")
-def wallet():
-    user_id = request.args.get("user_id", "user_101").strip()
+@app.route("/api/auth/register", methods=["POST"])
+def register():
+    payload = request.get_json(silent=True) or {}
+    username = str(payload.get("username", "")).strip().lower()
+    password = str(payload.get("password", ""))
+    if len(username) < 3 or len(password) < 4:
+        return jsonify({"error": "Username kam se kam 3 chars aur password 4 chars ka ho."}), 400
+
     with DB_LOCK:
         db = load_db()
-        user = get_or_create_user(db, user_id)
+        if username in db["users"]:
+            return jsonify({"error": "Ye username pehle se registered hai."}), 409
+        db["users"][username] = {
+            "password_hash": generate_password_hash(password),
+            "balance": 0.0,
+        }
         save_db(db)
-    return jsonify({"user_id": user_id, "balance": user["balance"], "lookup_cost": LOOKUP_COST})
+
+    session["username"] = username
+    return jsonify({"message": f"Account ban gaya: {username}"})
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def login():
+    payload = request.get_json(silent=True) or {}
+    username = str(payload.get("username", "")).strip().lower()
+    password = str(payload.get("password", ""))
+
+    with DB_LOCK:
+        db = load_db()
+        user = db["users"].get(username)
+        if not user or not user.get("password_hash") or not check_password_hash(user["password_hash"], password):
+            return jsonify({"error": "Invalid username ya password."}), 401
+
+    session["username"] = username
+    return jsonify({"message": f"Login successful: {username}"})
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def logout():
+    session.pop("username", None)
+    return jsonify({"message": "Logged out."})
+
+
+@app.route("/api/auth/me")
+def me():
+    username = get_current_username()
+    if not username:
+        return jsonify({"logged_in": False})
+    with DB_LOCK:
+        db = load_db()
+        user = db["users"].get(username)
+    if not user:
+        session.pop("username", None)
+        return jsonify({"logged_in": False})
+    return jsonify({"logged_in": True, "username": username, "balance": user.get("balance", 0.0)})
+
+
+@app.route("/api/wallet")
+@login_required
+def wallet():
+    username = get_current_username()
+    with DB_LOCK:
+        db = load_db()
+        user = db["users"].get(username, {"balance": 0.0})
+    return jsonify({"username": username, "balance": user.get("balance", 0.0), "lookup_cost": LOOKUP_COST})
 
 
 @app.route("/api/wallet/topup-request", methods=["POST"])
+@login_required
 def topup_request():
+    username = get_current_username()
     payload = request.get_json(silent=True) or {}
-    user_id = str(payload.get("user_id", "")).strip()
     utr = str(payload.get("utr", "")).strip()
     try:
         amount = float(payload.get("amount", 0))
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid amount"}), 400
 
-    if not user_id or len(utr) < 6 or amount <= 0:
-        return jsonify({"error": "Valid user_id, amount (>0) aur UTR daalein."}), 400
+    if len(utr) < 6 or amount <= 0:
+        return jsonify({"error": "Valid amount (>0) aur UTR daalein."}), 400
 
     with DB_LOCK:
         db = load_db()
         if any(r["utr"].lower() == utr.lower() for r in db["requests"]):
             return jsonify({"error": "Ye UTR pehle hi submit ho chuka hai."}), 409
 
-        get_or_create_user(db, user_id)
         req_obj = {
             "id": str(uuid.uuid4())[:8],
-            "user_id": user_id,
+            "user_id": username,
             "amount": round(amount, 2),
             "utr": utr,
             "status": "pending",
@@ -281,7 +414,7 @@ def topup_request():
         }
         db["requests"].append(req_obj)
         save_db(db)
-    return jsonify({"message": f"Request #{req_obj['id']} pending mein hai. Admin approve karte hi ₹{req_obj['amount']} wallet mein add honge."})
+    return jsonify({"message": f"Request #{req_obj['id']} pending mein hai. Admin approve karte hi ₹{req_obj['amount']} aapke wallet mein add honge."})
 
 
 @app.route("/api/admin/topups")
@@ -307,8 +440,8 @@ def decide_topup(req_id, action):
                 if r["status"] != "pending":
                     return jsonify({"error": "Already processed"}), 400
                 if action == "approve":
-                    user = get_or_create_user(db, r["user_id"])
-                    user["balance"] = round(user["balance"] + float(r["amount"]), 2)
+                    user = db["users"].setdefault(r["user_id"], {"balance": 0.0})
+                    user["balance"] = round(float(user.get("balance", 0.0)) + float(r["amount"]), 2)
                     r["status"] = "approved"
                 else:
                     r["status"] = "rejected"
@@ -318,26 +451,26 @@ def decide_topup(req_id, action):
 
 
 @app.route("/api/lookup", methods=["POST"])
+@login_required
 def lookup():
+    username = get_current_username()
     payload = request.get_json(silent=True) or {}
-    user_id = str(payload.get("user_id", "user_101")).strip()
     lookup_type = payload.get("type", "num_in")
     query = str(payload.get("query", "")).strip()
     endpoint = API_ENDPOINTS.get(lookup_type)
     if not endpoint or not query:
         return jsonify({"error": "Invalid lookup request."}), 400
 
-    # Balance check & atomic deduction before calling upstream API
     with DB_LOCK:
         db = load_db()
-        user = get_or_create_user(db, user_id)
-        if float(user["balance"]) < LOOKUP_COST:
-            save_db(db)
+        user = db["users"].get(username)
+        if not user or float(user.get("balance", 0.0)) < LOOKUP_COST:
             return jsonify({
                 "error": f"Insufficient balance! Har search ke liye ₹{LOOKUP_COST:.2f} zaroori hai.",
-                "balance": user["balance"],
+                "balance": user.get("balance", 0.0) if user else 0.0,
             }), 402
         user["balance"] = round(float(user["balance"]) - LOOKUP_COST, 2)
+        remaining_balance = user["balance"]
         save_db(db)
 
     params = {"key": API_KEY, endpoint["param"]: query}
@@ -348,22 +481,21 @@ def lookup():
         except ValueError:
             data = {"raw_response": resp.text}
         if resp.status_code != 200:
-            # Refund ₹1 if upstream API failed
             with DB_LOCK:
                 db = load_db()
-                user = get_or_create_user(db, user_id)
-                user["balance"] = round(float(user["balance"]) + LOOKUP_COST, 2)
+                user = db["users"].setdefault(username, {"balance": 0.0})
+                user["balance"] = round(float(user.get("balance", 0.0)) + LOOKUP_COST, 2)
                 save_db(db)
             return jsonify({"error": f"API Error {resp.status_code}", "details": data, "refunded": LOOKUP_COST}), 502
 
         if isinstance(data, dict):
-            data["_wallet"] = {"charged": LOOKUP_COST, "remaining_balance": user["balance"]}
+            data["_wallet"] = {"charged": LOOKUP_COST, "remaining_balance": remaining_balance}
         return jsonify(data)
     except Exception as exc:
         with DB_LOCK:
             db = load_db()
-            user = get_or_create_user(db, user_id)
-            user["balance"] = round(float(user["balance"]) + LOOKUP_COST, 2)
+            user = db["users"].setdefault(username, {"balance": 0.0})
+            user["balance"] = round(float(user.get("balance", 0.0)) + LOOKUP_COST, 2)
             save_db(db)
         return jsonify({"error": f"Request failed: {exc}", "refunded": LOOKUP_COST}), 500
 
